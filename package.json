@@ -1,0 +1,18 @@
+{
+  "name": "food-ad-knowledge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "美食剧情广告：知识库检索和商家创作流程。视频生成尚未接入。",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^2.5.0",
+    "pg": "^8.13.1"
+  }
+}
