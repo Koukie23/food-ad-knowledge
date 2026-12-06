@@ -1,4 +1,4 @@
-const { spokenLength, speechBudget, videoDuration, storyBeats } = require('./storyboard');
+const { spokenLength, speechBudget, videoDuration, storyBeats, validateStoryboard } = require('./storyboard');
 
 const ELEMENT_LABELS = {
   product_closeup: '商品特写',
@@ -48,7 +48,24 @@ function runHarness(project) {
   const dialogue = beats.length
     ? beats.map((beat) => beat.dialogue || '').join('')
     : scriptBody;
-  if (project.script && project.script.status === 'confirmed' && dialogue) {
+  if (project.script && project.script.status === 'confirmed' && beats.length) {
+    const joined = beats.map((beat) => (beat.dialogue || '').trim()).filter(Boolean).join('\n');
+    if (scriptBody.trim() !== joined) {
+      issues.push(issue('error', 'script_out_of_sync', '口播和分镜台词不一致。请重新生成。'));
+    }
+    const duration = videoDuration();
+    const templateBeats = project.template && Array.isArray(project.template.narrative_structure)
+      ? project.template.narrative_structure
+      : [];
+    validateStoryboard(beats, templateBeats, duration).errors.forEach((item) => {
+      issues.push(issue('error', item.code, item.message));
+    });
+    const budget = speechBudget(duration);
+    const length = spokenLength(dialogue);
+    if (length > budget.max) {
+      issues.push(issue('error', 'speech_too_long', `口播有 ${length} 个字，${duration} 秒建议不超过 ${budget.max} 个字。请重新生成。`));
+    }
+  } else if (project.script && project.script.status === 'confirmed' && dialogue) {
     const duration = videoDuration();
     const budget = speechBudget(duration);
     const length = spokenLength(dialogue);

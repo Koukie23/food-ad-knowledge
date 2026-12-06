@@ -44,7 +44,19 @@ function speechBudget(duration) {
 }
 
 function spokenLength(text) {
-  return String(text || '').replace(/[^\u4e00-\u9fff0-9A-Za-z]/g, '').length;
+  const source = String(text || '');
+  let total = 0;
+  const latin = source.match(/[A-Za-z]+/g) || [];
+  latin.forEach((word) => {
+    total += Math.max(1, Math.ceil(word.length / 3));
+  });
+  const rest = source.replace(/[A-Za-z]+/g, '');
+  const chars = rest.match(/[\u4e00-\u9fff0-9]/g);
+  return total + (chars ? chars.length : 0);
+}
+
+function beatSpeechLimit(seconds) {
+  return Math.floor(Math.max(0, seconds) * 3);
 }
 
 function fitSpeech(text, max) {
@@ -71,16 +83,22 @@ function fitSpeech(text, max) {
 function timeBeats(beats, duration) {
   if (!beats.length) return [];
   const weights = beats.map((beat) => STAGE_WEIGHT[beat.stage] || 4);
-  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const total = weights.reduce((sum, weight) => sum + weight, 0) || beats.length;
+  const raw = weights.map((weight) => (duration * weight) / total);
+  const spans = raw.map((value) => Math.floor(value));
+  let leftover = duration - spans.reduce((sum, value) => sum + value, 0);
+  const order = raw.map((value, index) => ({ index, frac: value - spans[index] }))
+    .sort((a, b) => b.frac - a.frac || a.index - b.index);
+  for (let cursor = 0; leftover > 0 && cursor < order.length; cursor += 1) {
+    spans[order[cursor].index] += 1;
+    leftover -= 1;
+  }
   let used = 0;
   return beats.map((beat, index) => {
     const start = used;
-    const share = Math.max(1, Math.round((duration * weights[index]) / total));
-    const end = index === beats.length - 1
-      ? duration
-      : Math.min(duration - (beats.length - index - 1), start + share);
+    const end = index === beats.length - 1 ? duration : Math.min(duration, used + spans[index]);
     used = end;
-    return { ...beat, start, end };
+    return { ...beat, start, end: Math.max(start, end) };
   });
 }
 
@@ -141,40 +159,121 @@ function spreadDialogue(beats, dialogue) {
     beat.dialogue = '';
   });
   if (!beats.length || !sentences.length) return;
-  if (sentences.length < beats.length) {
-    sentences.forEach((sentence, index) => {
+  const hosts = beats.length > 1 ? beats.slice(0, -1) : beats;
+  sentences.forEach((sentence, index) => {
+    if (index < beats.length) {
       beats[index].dialogue = sentence;
-    });
-    return;
-  }
-  beats.forEach((beat, index) => {
-    beat.dialogue = index === beats.length - 1
-      ? sentences.slice(index).join('')
-      : (sentences[index] || '');
+      return;
+    }
+    const host = hosts.reduce((best, beat) => (
+      spokenLength(beat.dialogue) < spokenLength(best.dialogue) ? beat : best
+    ));
+    host.dialogue += sentence;
   });
 }
 
-function makeBoard({ templateBeats, ctx, dialogue, modelBeats, duration, variant, writer, keepSpeech }) {
-  const budget = speechBudget(duration);
-  const cleaned = stripSpokenNotes(dialogue);
-  const speech = keepSpeech ? cleaned : fitSpeech(cleaned, budget.max);
-  const timed = timeBeats(templateBeats.length ? templateBeats : [{ stage: 'hook', purpose: '先看见食物' }], duration);
-  const models = Array.isArray(modelBeats) ? modelBeats : [];
-  const beats = timed.map((beat, index) => {
-    const model = models[index] || {};
-    const visual = cleanDirection(model.visual) || visualFor(beat, ctx);
-    const camera = cleanDirection(model.camera) || cameraFor(beat.stage, ctx.elements);
-    return {
-      stage: beat.stage || 'development',
-      purpose: beat.purpose || '',
-      start: beat.start,
-      end: beat.end,
-      visual,
-      camera,
-      dialogue: '',
-    };
+function alignModel(templateBeats, modelBeats) {
+  if (!Array.isArray(modelBeats) || modelBeats.length !== templateBeats.length) return null;
+  for (let index = 0; index < templateBeats.length; index += 1) {
+    const model = modelBeats[index];
+    const expected = templateBeats[index] && templateBeats[index].stage;
+    if (!model || model.stage !== expected) return null;
+    if (typeof model.visual !== 'string' || typeof model.camera !== 'string' || typeof model.dialogue !== 'string') {
+      return null;
+    }
+  }
+  return modelBeats;
+}
+
+function validateStoryboard(beats, templateBeats, duration) {
+  const errors = [];
+  const expectedBeats = Array.isArray(templateBeats) ? templateBeats : [];
+  if (!Array.isArray(beats) || !beats.length) {
+    return { ok: false, errors: [{ code: 'storyboard_empty', message: '还没有分镜。' }] };
+  }
+  if (expectedBeats.length && beats.length !== expectedBeats.length) {
+    errors.push({ code: 'storyboard_count', message: '分镜数量和剧情结构不一致。' });
+  }
+  let cursor = 0;
+  beats.forEach((beat, index) => {
+    const expected = expectedBeats[index];
+    const name = STAGE_LABEL[beat && beat.stage] || `第 ${index + 1} 镜`;
+    if (!beat || typeof beat.stage !== 'string' || !beat.stage) {
+      errors.push({ code: 'storyboard_stage', message: `${name}缺少阶段。` });
+      return;
+    }
+    if (expected && expected.stage && beat.stage !== expected.stage) {
+      errors.push({ code: 'storyboard_order', message: `${name}的阶段和剧情结构不一致。` });
+    }
+    if (typeof beat.visual !== 'string' || !beat.visual.trim()) {
+      errors.push({ code: 'storyboard_visual', message: `${name}缺少画面动作。` });
+    }
+    if (typeof beat.camera !== 'string' || !beat.camera.trim()) {
+      errors.push({ code: 'storyboard_camera', message: `${name}缺少景别。` });
+    }
+    if (typeof beat.dialogue !== 'string') {
+      errors.push({ code: 'storyboard_dialogue', message: `${name}缺少台词字段。` });
+    }
+    const timed = Number.isInteger(beat.start) && Number.isInteger(beat.end)
+      && beat.start === cursor && beat.end > beat.start && beat.end <= duration;
+    if (!timed) {
+      errors.push({ code: 'storyboard_time', message: `${name}的时间不连续。` });
+    } else if (spokenLength(beat.dialogue || '') > beatSpeechLimit(beat.end - beat.start)) {
+      const seconds = beat.end - beat.start;
+      const length = spokenLength(beat.dialogue || '');
+      errors.push({
+        code: 'beat_speech_too_long',
+        message: `${name}口播有 ${length} 个字，${seconds} 秒最多 ${beatSpeechLimit(seconds)} 个字。`,
+      });
+    }
+    if (Number.isInteger(beat.end)) cursor = Math.max(cursor, beat.end);
   });
-  spreadDialogue(beats, speech);
+  if (cursor !== duration) {
+    errors.push({ code: 'storyboard_duration', message: '分镜总时长和视频时长不一致。' });
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+function makeBoard({ templateBeats, ctx, dialogue, beatLines, modelBeats, duration, variant, writer, keepSpeech }) {
+  const sourceBeats = templateBeats.length ? templateBeats : [{ stage: 'hook', purpose: '先看见食物' }];
+  const timed = timeBeats(sourceBeats, duration);
+  const beats = timed.map((beat) => ({
+    stage: beat.stage || 'development',
+    purpose: beat.purpose || '',
+    start: beat.start,
+    end: beat.end,
+    visual: visualFor(beat, ctx),
+    camera: cameraFor(beat.stage, ctx.elements),
+    dialogue: '',
+  }));
+  let valid = true;
+  let reason = '';
+  const aligned = alignModel(sourceBeats, modelBeats);
+  if (Array.isArray(modelBeats) && modelBeats.length) {
+    if (!aligned) {
+      valid = false;
+      reason = '分镜顺序或字段和剧情结构不一致。';
+    } else {
+      beats.forEach((beat, index) => {
+        beat.visual = cleanDirection(aligned[index].visual) || beat.visual;
+        beat.camera = cleanDirection(aligned[index].camera) || beat.camera;
+        beat.dialogue = stripSpokenNotes(aligned[index].dialogue);
+      });
+    }
+  } else if (Array.isArray(beatLines)) {
+    beats.forEach((beat, index) => {
+      beat.dialogue = beatLines[index] || '';
+    });
+  } else if (dialogue) {
+    const budget = speechBudget(duration);
+    const cleaned = stripSpokenNotes(dialogue);
+    spreadDialogue(beats, keepSpeech ? cleaned : fitSpeech(cleaned, budget.max));
+  }
+  const checked = valid ? validateStoryboard(beats, sourceBeats, duration) : { ok: false, errors: [] };
+  if (valid && !checked.ok) {
+    valid = false;
+    reason = checked.errors.map((item) => item.message).join('');
+  }
   const body = beats.map((beat) => beat.dialogue).filter(Boolean).join('\n');
   const timeline = beats.map((beat) => ({
     stage: beat.stage,
@@ -188,7 +287,7 @@ function makeBoard({ templateBeats, ctx, dialogue, modelBeats, duration, variant
     { stage: 'variant', text: String(variant || 0) },
     { stage: 'writer', text: writer || 'local' },
   ]);
-  return { body, timeline, beats };
+  return { body, timeline, beats, valid, reason };
 }
 
 function storyBeats(timeline) {
@@ -206,10 +305,12 @@ module.exports = {
   videoDuration,
   speechBudget,
   spokenLength,
+  beatSpeechLimit,
   fitSpeech,
   timeBeats,
   visualFor,
   makeBoard,
+  validateStoryboard,
   storyBeats,
   stripSpokenNotes,
   label,

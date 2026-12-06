@@ -15,23 +15,25 @@ function codePoints(text) {
   return Array.from(text);
 }
 
+const PROMPT_VERSION = 'v2.1';
+const OPTIONAL_SECTIONS = new Set(['【视频生成目标】', '【商品一致性】', '【人物与场景】', '【拍摄要求】']);
+
 function clipPrompt(lines) {
   const full = lines.join('\n');
-  if (codePoints(full).length <= PROMPT_LIMIT) return { text: full, truncated: false };
-  const endingAt = lines.findIndex((line) => line.startsWith('【禁止事项】'));
-  const tailLines = endingAt === -1 ? [] : lines.slice(endingAt);
-  const tailText = tailLines.join('\n');
-  const tailLength = codePoints(tailText).length;
-  const body = endingAt === -1 ? full : lines.slice(0, endingAt).join('\n');
-  const room = PROMPT_LIMIT - tailLength - (tailLines.length ? 1 : 0);
-  if (room <= 0) {
-    return { text: codePoints(tailText).slice(-PROMPT_LIMIT).join(''), truncated: true };
-  }
-  let clipped = codePoints(body).slice(0, room).join('');
-  const breakAt = clipped.lastIndexOf('\n');
-  if (breakAt > 0) clipped = clipped.slice(0, breakAt);
-  const text = tailLines.length ? `${clipped}\n${tailText}` : clipped;
-  return { text, truncated: true };
+  if (codePoints(full).length <= PROMPT_LIMIT) return { text: full, truncated: false, fits: true };
+  const kept = [];
+  let skipping = false;
+  lines.forEach((line) => {
+    if (OPTIONAL_SECTIONS.has(line)) {
+      skipping = true;
+      return;
+    }
+    if (line.startsWith('【')) skipping = false;
+    if (!skipping) kept.push(line);
+  });
+  const text = kept.join('\n');
+  if (codePoints(text).length <= PROMPT_LIMIT) return { text, truncated: true, fits: true };
+  return { text: full, truncated: true, fits: false };
 }
 
 function configured() {
@@ -96,12 +98,21 @@ function buildPrompt(project) {
   const name = product.name || '食物';
   const duration = settings().duration;
   const beats = promptBeats(project, duration);
-  const speech = beats.map((beat) => beat.dialogue).filter(Boolean).join('');
   const style = label('style', brief.narrative_style) || '剧情';
   const audience = label('audience', brief.audience) || '观众';
   const goal = brief.advertising_goal === 'brand'
     ? '让人记住这一口，台词里不要报价格。'
-    : '让人从这件事里明白为什么现在买。';
+    : (brief.advertising_goal === 'performance' ? '让人从这件事里明白为什么现在买。' : '按当前广告目标收尾。');
+  const opening = brief.presentation === 'brand_film'
+    ? `生成一条 ${duration} 秒、9:16 竖屏的写实品牌短片。叙事方式是${style}。${name}和包装是主角，人物最多是一双手。用光影和质感讲，不要排成一段生活剧情。`
+    : (brief.presentation === 'influencer'
+      ? `生成一条 ${duration} 秒、9:16 竖屏的达人出镜短片。叙事方式是${style}，受众是${audience}。一个人在体验${name}，说话像平时聊天，不要站成广告主播。`
+      : `生成一条 ${duration} 秒、9:16 竖屏的写实剧情广告。叙事方式是${style}，受众是${audience}。${goal}用生活情境把${name}引出来，不要全程面对镜头做商品介绍。`);
+  const scene = brief.presentation === 'brand_film'
+    ? `${name}放在干净的光线里。保持商品外观和包装一致。可以换景别和机位。所有镜头是同一支片子。`
+    : (brief.presentation === 'influencer'
+      ? `${audience}出镜体验${name}。保持同一个人的脸、衣服和商品外观。可以换景别。所有镜头是同一段体验。`
+      : `${audience}和${name}处在一个匹配的日常场景里。保持人物身份、服装、商品外观和场景空间关系一致。可以按分镜切换景别、机位和场景。所有镜头属于同一个连续故事。`);
   const brand = product.brand_name ? `品牌名是「${product.brand_name}」。` : '没有单独提供品牌名，就保持包装上原有的标记。';
   const timeline = beats.map((beat) => {
     const title = STAGE_LABEL[beat.stage] || '下一镜';
@@ -110,22 +121,26 @@ function buildPrompt(project) {
   });
   const lines = [
     '【视频生成目标】',
-    `生成一条 ${duration} 秒、9:16 竖屏的写实美食剧情广告。叙事方式是${style}，受众是${audience}。${goal}用生活情境把${name}引出来，不要全程面对镜头做商品介绍。`,
+    opening,
     '【商品一致性】',
     '若带了商品参考图，它们是同一个商品的不同视角。保持商品的形状、颜色、尺寸比例、包装材质、品牌标记和包装设计一致。不要复制参考图的背景、辅助标注和水印。不要改变商品包装，不要凭空添加新的品牌文字。不同镜头里必须是同一个商品。',
     brand,
     '【人物与场景】',
-    `${audience}和${name}处在一个匹配的日常场景里。保持人物身份、服装、商品外观和场景空间关系一致。可以按分镜切换景别、机位和场景。所有镜头属于同一个连续故事。`,
+    scene,
     '【剧情时间轴】',
     ...timeline,
     '【口播与声音】',
-    '只说下面这些台词，按时间轴里标出的那几秒说，每句只说一次。没有台词的时间段不要另编句子。',
-    speech || `${name}。`,
-    '语气像这个受众平时说话。开口时口型与台词同步。保留轻微环境音，环境音不得盖过口播。',
+    '仅朗读剧情时间轴中明确标记的台词。',
+    '每句只在对应时间段说一次。',
+    '没有台词的镜头保持自然环境音。',
+    '不要朗读分镜、镜头和拍摄说明。',
+    '人物开口时保持口型与台词同步。',
     '【拍摄要求】',
-    '动作要具体，镜头之间连续。真实商业广告摄影，光线柔和，食物和包装清楚。商品近景必须发生在时间轴写出的那一段，不要突然跳成另一条广告。',
+    brief.presentation === 'brand_film'
+      ? '镜头跟着商品的质地和包装走，光线柔和，不要突然跳成另一条片子。'
+      : '动作要具体，镜头之间连续。真实商业广告摄影，光线柔和，食物和包装清楚。商品近景必须发生在时间轴写出的那一段，不要突然跳成另一条广告。',
     '【禁止事项】',
-    '不要把同一句台词再说一遍，不要中途重新开始剧情，不要凭空增加时间轴里没有的人物，不要改变商品包装，不要生成无关字幕、花字、水印、贴纸或界面。不要朗读拍摄说明。结尾停在清楚的商品画面上，包装保持可见，不要提前淡出，也不要突然黑屏。',
+    '不要把同一句台词再说一遍，不要中途重新开始，不要凭空增加时间轴里没有的人物，不要改变商品包装，不要生成无关字幕、花字、水印、贴纸或界面。不要朗读拍摄说明。结尾停在清楚的商品画面上，包装保持可见，不要提前淡出，也不要突然黑屏。',
   ];
   return clipPrompt(lines);
 }
@@ -251,6 +266,7 @@ module.exports = {
   configured,
   settings,
   buildPrompt,
+  PROMPT_VERSION,
   createTask,
   queryTask,
   downloadVideo,

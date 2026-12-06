@@ -1,4 +1,4 @@
-const { makeBoard, speechBudget, videoDuration, spokenLength, fitSpeech } = require('./storyboard');
+const { makeBoard, videoDuration, spokenLength, beatSpeechLimit, timeBeats } = require('./storyboard');
 
 const LABELS = {
   goal: { performance: '效果', brand: '品牌' },
@@ -58,41 +58,48 @@ function storyContext(project, options) {
   };
 }
 
-function composeDialogue(ctx, options, budget) {
-  const point = ctx.points.slice(0, 2).join('、');
-  const close = ctx.hidePrice ? '就记这一口。' : `就记这一口，${ctx.price}块。`;
+function fitBeatLine(line, maxWords) {
+  if (spokenLength(line) <= maxWords) return line;
+  return '';
+}
+
+function composeLines(ctx, beats, options) {
+  const point = ctx.points[0] || '';
   const variant = Number.isInteger(options.variant) ? Math.abs(options.variant) % 4 : 0;
-  const openings = [
-    `先被眼前这件事停住，一时没动。再拿起${ctx.name}。就因为${point}。${close}`,
-    `事情先发生，人还没开口。然后才碰到${ctx.name}。因为${point}。${close}`,
-    `先别对着镜头介绍。拿起${ctx.name}。是因为${point}。${close}`,
-    `这一下先看处境。随后${ctx.name}出现。就因为${point}。${close}`,
-  ];
-  let line = options.shorter ? `${ctx.name}，${point}。${ctx.hidePrice ? '' : `${ctx.price}块。`}` : openings[variant];
-  if (options.spoken === true) line = `你看，${line}`;
-  if (options.emphasize === true && point && spokenLength(`${line}还是${point}。`) <= budget.max) {
-    line = `${line}还是${point}。`;
-  }
-  const note = typeof options.note === 'string' ? options.note.trim() : '';
-  if (note) {
-    const extra = /[。！？]$/.test(note) ? note : `${note}。`;
-    if (spokenLength(line + extra) <= budget.max) line += extra;
-  }
-  const missing = ctx.points.find((item) => item && !line.includes(item));
-  if (missing && spokenLength(`${line}因为${missing}。`) <= budget.max) line += `因为${missing}。`;
-  return fitSpeech(line, options.shorter ? budget.min : budget.max);
+  const hooks = ['先停住。', '先别动。', '先看着。', '先发生。'];
+  return beats.map((beat) => {
+    const maxWords = beatSpeechLimit(beat.end - beat.start);
+    if (options.shorter === true && beat.stage !== 'cta') return '';
+    let line = '';
+    if (beat.stage === 'hook') line = options.spoken === true ? '你看。' : hooks[variant];
+    if (beat.stage === 'development') line = `拿起${ctx.name}。`;
+    if (beat.stage === 'reveal') line = point ? `因为${point}。` : '';
+    if (beat.stage === 'cta') {
+      line = ctx.hidePrice ? '记这一口。' : `记这一口，${ctx.price}块。`;
+      if (options.emphasize === true && point) {
+        const extra = `还是${point}。`;
+        if (spokenLength(line + extra) <= maxWords) line += extra;
+      }
+      const note = typeof options.note === 'string' ? options.note.trim() : '';
+      if (note) {
+        const extra = /[。！？]$/.test(note) ? note : `${note}。`;
+        if (spokenLength(line + extra) <= maxWords) line += extra;
+      }
+    }
+    if (beat.stage === 'development' && spokenLength(line) > maxWords) line = '拿起来。';
+    return fitBeatLine(line, maxWords);
+  });
 }
 
 function composeScript(project, options = {}) {
   const ctx = storyContext(project, options);
   const duration = videoDuration();
-  const budget = speechBudget(duration);
-  const dialogue = composeDialogue(ctx, options, budget);
+  const templateBeats = beatsOf(project);
   const variant = Number.isInteger(options.variant) ? Math.abs(options.variant) % 4 : 0;
   const board = makeBoard({
-    templateBeats: beatsOf(project),
+    templateBeats,
     ctx,
-    dialogue,
+    beatLines: composeLines(ctx, timeBeats(templateBeats.length ? templateBeats : [{ stage: 'hook', purpose: '先看见食物' }], duration), options),
     duration,
     variant,
     writer: 'local',

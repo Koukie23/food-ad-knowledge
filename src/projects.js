@@ -515,7 +515,8 @@ async function writeSpoken(projectId, options) {
   await saveDraft(projectId, 'creative', { body: creative, confirm: true });
   await saveDraft(projectId, 'script', { body: script.body, timeline: script.timeline, confirm: true });
   const saved = await loadProject(projectId);
-  if (options.rewrite === true && !useModel) {
+  if (script.notice) saved.notice = script.notice;
+  else if (options.rewrite === true && !useModel) {
     saved.notice = '还没配 DEEPSEEK_API_KEY，这一版仍是本地写法。';
   }
   return saved;
@@ -675,9 +676,20 @@ async function requestVideo(projectId) {
   }
   const script = project.script && project.script.body;
   if (!script || !String(script).trim()) throw httpError(409, { error: 'script_required' });
+  const fresh = runHarness(project);
+  if (!fresh.ok) {
+    const blocking = fresh.issues.find((item) => item.level === 'error');
+    throw httpError(409, {
+      error: 'check_required',
+      message: blocking ? blocking.message : '校验没通过，这次没有提交。',
+    });
+  }
 
   const config = minimax.settings();
   const prompt = minimax.buildPrompt(project);
+  if (prompt.fits === false) {
+    throw httpError(409, { error: 'prompt_too_long', message: '提示词放不下全部分镜和台词，这次没有提交。' });
+  }
   const images = await pool.query(
     `SELECT role, stored_name, mime_type FROM product_images WHERE project_id = $1`,
     [projectId]
@@ -692,14 +704,15 @@ async function requestVideo(projectId) {
     }));
   const jobId = crypto.randomUUID();
   const detail = {
-    message: prompt.truncated
-      ? '脚本超过 7000 字，已截断后提交。一次生成整条。'
-      : '已提交 MiniMax-H3-Lite，480P，一次生成整条。',
+    message: '已提交 MiniMax-H3-Lite，480P，一次生成整条。',
     model: config.model,
     resolution: config.resolution,
     ratio: config.ratio,
     duration: config.duration,
+    prompt_text: prompt.text,
+    prompt_version: minimax.PROMPT_VERSION,
     prompt_truncated: prompt.truncated,
+    storyboard_snapshot: project.script.timeline || [],
     image_count: files.length,
   };
   try {
