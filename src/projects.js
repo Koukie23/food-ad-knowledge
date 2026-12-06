@@ -607,9 +607,9 @@ async function refreshVideo(projectId) {
       if (status === 'failed') {
         detail.message = remote.message || (remote.status === 'cancelled' ? '任务已取消。' : 'MiniMax 没有生成成片。');
       } else if (status === 'running') {
-        detail.message = '正在用 MiniMax-H3-Lite 生成整条视频。';
+        detail.message = '正在生成整条视频。';
       } else if (status === 'queued') {
-        detail.message = '已提交 MiniMax-H3-Lite，正在排队。';
+        detail.message = '已提交，正在排队。';
       }
       if (status === 'succeeded' && !detail.remote_url && !detail.stored) {
         detail.message = 'MiniMax 没有返回成片地址。';
@@ -704,7 +704,7 @@ async function requestVideo(projectId) {
     }));
   const jobId = crypto.randomUUID();
   const detail = {
-    message: '已提交 MiniMax-H3-Lite，480P，一次生成整条。',
+    message: '已提交，一次生成整条。',
     model: config.model,
     resolution: config.resolution,
     ratio: config.ratio,

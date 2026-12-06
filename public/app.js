@@ -251,7 +251,7 @@ function renderVideo() {
   };
   const note = video && video.message && status !== 'not_configured'
     ? video.message
-    : '用最便宜的 MiniMax-H3-Lite，480P，一次生成整条竖屏。不会拆成镜头再拼。';
+    : '一次生成整条竖屏视频。';
   const player = video && video.ready
     ? `<video class="player" controls src="/api/projects/${state.project.project_id}/video/file?job=${encodeURIComponent(video.job_id)}"></video>`
     : '';
@@ -263,7 +263,7 @@ function renderVideo() {
         ${status && status !== 'not_configured' ? `<p class="status-line">${escapeText(labels[status] || status)}</p>` : ''}
         <div class="actions">
           <button type="button" id="request-video"${busy ? ' disabled' : ''}>${busy ? '生成中' : '提交生成'}</button>
-          ${video && video.ready ? '<button type="button" class="ghost" id="download-video">下载视频</button>' : ''}
+          ${video && video.ready ? '<button type="button" id="download-video">下载视频</button>' : ''}
         </div>
       </div>
       <div class="halftone" aria-hidden="true"></div>
