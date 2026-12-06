@@ -164,16 +164,24 @@ function scriptLines(project) {
   return String((project.script && project.script.body) || '').split('\n').filter(Boolean);
 }
 
+function storyBeats(project) {
+  const timeline = project.script && project.script.timeline;
+  if (!Array.isArray(timeline)) return [];
+  return timeline.filter((item) => item && typeof item.visual === 'string' && item.visual.trim());
+}
+
 function renderTemplates() {
-  const lines = scriptLines(state.project);
+  const spoken = scriptLines(state.project).join('');
   const cards = state.candidates.map((card) => {
     const chosen = state.project.template && state.project.template.template_id === card.template_id;
-    const beats = (chosen && lines.length ? lines : (card.narrative_structure || []).map((beat) => beat.purpose))
-      .map((line) => `<li>${escapeText(line)}</li>`).join('');
+    const beats = (card.narrative_structure || [])
+      .map((beat) => `<li>${escapeText(beat.purpose)}</li>`).join('');
+    const voice = chosen && spoken ? `<p>${escapeText(spoken)}</p>` : '';
     return `<article class="story">
       <h3>${escapeText(card.name)}</h3>
       <p>${escapeText(card.summary)}</p>
       <ol class="structure">${beats}</ol>
+      ${voice}
       <div class="actions">
         <button class="ghost" type="button" id="regenerate-template">重新生成</button>
         <button type="button" id="next-template">下一步</button>
@@ -188,8 +196,10 @@ function renderTemplates() {
 
 function renderScript() {
   const script = state.project.script || { body: '' };
-  const lines = String(script.body || '').split('\n').filter(Boolean)
-    .map((line) => `<p>${escapeText(line)}</p>`).join('');
+  const beats = storyBeats(state.project);
+  const lines = beats.length
+    ? beats.map((beat) => `<p>${beat.start}–${beat.end}秒 ${escapeText(beat.visual)}</p>${beat.dialogue ? `<p>${escapeText(beat.dialogue)}</p>` : ''}`).join('')
+    : String(script.body || '').split('\n').filter(Boolean).map((line) => `<p>${escapeText(line)}</p>`).join('');
   const tweaks = TWEAKS.map(([code, label]) =>
     `<button class="chip" type="button" data-tweak="${code}" aria-pressed="false">${label}</button>`
   ).join('');
@@ -234,7 +244,7 @@ function renderVideo() {
   const labels = {
     queued: '排队中',
     running: '正在生成整条视频',
-    succeeded: video && video.ready ? '已保存在本机' : '正在把成片存到本机',
+    succeeded: video && video.ready ? '成片好了，请下载' : '正在把成片存下来',
     failed: '这次没有生成成功',
     expired: '任务超时了',
     not_configured: '还没配置 MiniMax 密钥',
@@ -253,6 +263,7 @@ function renderVideo() {
         ${status && status !== 'not_configured' ? `<p class="status-line">${escapeText(labels[status] || status)}</p>` : ''}
         <div class="actions">
           <button type="button" id="request-video"${busy ? ' disabled' : ''}>${busy ? '生成中' : '提交生成'}</button>
+          ${video && video.ready ? '<button type="button" class="ghost" id="download-video">下载视频</button>' : ''}
         </div>
       </div>
       <div class="halftone" aria-hidden="true"></div>
@@ -371,6 +382,7 @@ async function showHistory() {
       <h3>${escapeText(item.name || '未命名商品')}</h3>
       <p>${escapeText(formatWhen(item.created_at))}</p>
       <video class="player" controls preload="metadata" src="/api/projects/${item.project_id}/video/file?job=${encodeURIComponent(item.job_id)}"></video>
+      <button type="button" class="ghost" data-download="${item.project_id}" data-job="${item.job_id}" data-name="${escapeAttr(item.name || '视频')}">下载视频</button>
     </article>`).join('');
   home.hidden = false;
   steps.hidden = true;
@@ -379,6 +391,34 @@ async function showHistory() {
     <h2>生成过的视频。</h2>
     <p>点开就能看。</p>
     <div class="ruled">${cards || '<p class="empty">还没有生成完成的视频。</p>'}</div>`;
+}
+
+function videoFilename(name) {
+  const cleaned = String(name || '视频').replace(/[\\/:*?"<>|]/g, '').trim() || '视频';
+  return `${cleaned}.mp4`;
+}
+
+async function saveVideoFile(projectId, jobId, name) {
+  const filename = videoFilename(name);
+  const url = `/api/projects/${projectId}/video/file?job=${encodeURIComponent(jobId)}`;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('成片已经不在服务器上，需要重新生成后再下载。');
+  const blob = await response.blob();
+  if (window.showSaveFilePicker) {
+    const handle = await window.showSaveFilePicker({
+      suggestedName: filename,
+      types: [{ description: 'MP4 视频', accept: { 'video/mp4': ['.mp4'] } }],
+    });
+    const writable = await handle.createWritable();
+    await writable.write(blob);
+    await writable.close();
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 document.querySelector('#show-history').addEventListener('click', () => {
@@ -462,6 +502,20 @@ document.body.addEventListener('click', async (event) => {
     render();
     return;
   }
+    const download = event.target.closest('#download-video, [data-download]');
+    if (download) {
+      const projectId = download.dataset.download || state.project.project_id;
+      const jobId = download.dataset.job || (state.project.video && state.project.video.job_id);
+      const name = download.dataset.name || (state.project.product && state.project.product.name);
+      try {
+        await saveVideoFile(projectId, jobId, name);
+        showNotice('已保存到你选择的位置。');
+      } catch (error) {
+        if (error && error.name === 'AbortError') return;
+        showNotice(error.message);
+      }
+      return;
+    }
     if (event.target.id === 'request-video') {
       const button = event.target;
       button.disabled = true;

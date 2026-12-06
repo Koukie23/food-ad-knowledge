@@ -1,8 +1,38 @@
 const fs = require('fs');
 const path = require('path');
 const { request } = require('./trustedHttps');
+const {
+  STAGE_LABEL,
+  videoDuration,
+  makeBoard,
+  storyBeats,
+  label,
+} = require('./storyboard');
 
 const PROMPT_LIMIT = 7000;
+
+function codePoints(text) {
+  return Array.from(text);
+}
+
+function clipPrompt(lines) {
+  const full = lines.join('\n');
+  if (codePoints(full).length <= PROMPT_LIMIT) return { text: full, truncated: false };
+  const endingAt = lines.findIndex((line) => line.startsWith('【禁止事项】'));
+  const tailLines = endingAt === -1 ? [] : lines.slice(endingAt);
+  const tailText = tailLines.join('\n');
+  const tailLength = codePoints(tailText).length;
+  const body = endingAt === -1 ? full : lines.slice(0, endingAt).join('\n');
+  const room = PROMPT_LIMIT - tailLength - (tailLines.length ? 1 : 0);
+  if (room <= 0) {
+    return { text: codePoints(tailText).slice(-PROMPT_LIMIT).join(''), truncated: true };
+  }
+  let clipped = codePoints(body).slice(0, room).join('');
+  const breakAt = clipped.lastIndexOf('\n');
+  if (breakAt > 0) clipped = clipped.slice(0, breakAt);
+  const text = tailLines.length ? `${clipped}\n${tailText}` : clipped;
+  return { text, truncated: true };
+}
 
 function configured() {
   return Boolean(process.env.MINIMAX_API_KEY && process.env.MINIMAX_API_KEY.trim());
@@ -20,8 +50,7 @@ function apiRoot() {
 function settings() {
   const model = (process.env.MINIMAX_VIDEO_MODEL || 'MiniMax-H3-Lite').trim();
   const resolution = (process.env.MINIMAX_VIDEO_RESOLUTION || '480P').trim();
-  const parsed = Number(process.env.MINIMAX_VIDEO_DURATION || 15);
-  const duration = Number.isInteger(parsed) ? Math.min(15, Math.max(4, parsed)) : 15;
+  const duration = videoDuration();
   return {
     model,
     resolution: resolution === '768P' ? '768P' : '480P',
@@ -30,114 +59,75 @@ function settings() {
   };
 }
 
-function coreOf(sentence) {
-  return sentence
-    .replace(/卖点是|再记一次[：:]?/g, '')
-    .replace(/[。！？!?，,、\s「」"“”¥￥]/g, '')
-    .trim();
-}
-
-function spokenSentence(sentence) {
-  const cleaned = sentence
-    .replace(/购买引导|商品特写|品牌标识/g, '')
-    .replace(/卖点是/g, '')
-    .replace(/再记一次[：:]/g, '')
-    .replace(/这一下只讲/g, '')
-    .replace(/用这个动作带出来[：:]/g, '')
-    .replace(/别的先不说[。！？]?/g, '')
-    .replace(/[，,]{2,}/g, '，')
-    .replace(/^[，,。！？\s]+|[，,\s]+$/g, '')
-    .trim();
-  if (!cleaned || /^[因为所以然后接着]+$/.test(cleaned)) return '';
-  return /[。！？]$/.test(cleaned) ? cleaned : `${cleaned}。`;
-}
-
-function storyFromScript(project) {
-  let text = project.script && typeof project.script.body === 'string' ? project.script.body.trim() : '';
-  const notes = new Set();
-  let brand = project.product && project.product.brand_name ? String(project.product.brand_name).trim() : '';
-  text = text.replace(/品牌标识停一下[。．！!？?\s]*/g, () => {
-    notes.add('logo');
-    return '';
-  });
-  text = text.replace(/品牌标识[，,：:\s]*([^\n。！？]{1,20})[。．！!？?]?/g, (_, name) => {
-    notes.add('logo');
-    const cleaned = String(name || '').trim();
-    if (cleaned) brand = cleaned;
-    return '';
-  });
-  text = text.replace(/品牌标识[。．！!？?\s]*/g, () => {
-    notes.add('logo');
-    return '';
-  });
-  text = text.replace(/商品特写[。．！!？?\s]*/g, () => {
-    notes.add('closeup');
-    return '';
-  });
-  text = text.replace(/购买引导[。．！!？?\s]*/g, () => {
-    notes.add('cta');
-    return '';
-  });
-  const items = [];
-  text.split(/\n|(?<=[。！？])/).map((part) => part.trim()).filter(Boolean).forEach((part) => {
-    const spoken = spokenSentence(part);
-    const core = coreOf(spoken);
-    if (spoken && core) items.push({ text: spoken, core });
-  });
-  const drop = new Set();
-  for (let i = 0; i < items.length; i += 1) {
-    for (let j = i + 1; j < items.length; j += 1) {
-      const earlier = items[i];
-      const later = items[j];
-      if (earlier.core === later.core) {
-        drop.add(j);
-      } else if (later.core.includes(earlier.core) && earlier.core.length >= 2) {
-        drop.add(i);
-      } else if (earlier.core.includes(later.core) && later.core.length >= 2) {
-        drop.add(j);
-      }
-    }
-  }
-  return {
-    speech: items.filter((_, index) => !drop.has(index)).map((item) => item.text).join(''),
-    notes,
-    brand,
-  };
-}
-
-function pictureNotes(story) {
-  const lines = ['画面跟着这一段话往下演：先做开头的事，再说到中间，最后停在结尾那一句。不要切成几条互不相干的广告。'];
-  if (story.notes.has('closeup')) lines.push('说到食物本身时给一个能看清的近景，近景还是这段故事里的那一口。');
-  if (story.notes.has('cta')) lines.push('话说到最后，手把食物拿起来或递向镜头。这个动作接在最后一句上，不要再加一句新口播。');
-  if (story.notes.has('logo')) {
-    lines.push(story.brand
-      ? `结尾能看见品牌名「${story.brand}」，停在包装或杯子上。`
-      : '结尾能看见包装上的品牌，停一下。');
-  }
-  return lines;
+function promptBeats(project, duration) {
+  const stored = storyBeats(project.script && project.script.timeline);
+  if (stored.length) return stored;
+  const templateBeats = project.template && Array.isArray(project.template.narrative_structure)
+    ? project.template.narrative_structure
+    : [];
+  const product = project.product || {};
+  const brief = project.brief || {};
+  const raw = project.script && typeof project.script.body === 'string' ? project.script.body : '';
+  const dialogue = raw.split('\n').map((line) => {
+    const text = line.trim();
+    if (/^(商品特写|购买引导|品牌标识停一下)/.test(text)) return '';
+    return text.replace(/^(购买引导|商品特写|品牌标识)[。，,\s]*/, '');
+  }).filter(Boolean).join('');
+  return makeBoard({
+    templateBeats,
+    ctx: {
+      name: product.name || '食物',
+      brand: product.brand_name || '',
+      audience: brief.audience,
+      presentation: brief.presentation,
+      elements: Array.isArray(brief.required_elements) ? brief.required_elements : [],
+    },
+    dialogue,
+    duration,
+    variant: 0,
+    writer: 'fallback',
+    keepSpeech: true,
+  }).beats;
 }
 
 function buildPrompt(project) {
-  const name = project.product && project.product.name ? project.product.name : '';
+  const product = project.product || {};
+  const brief = project.brief || {};
+  const name = product.name || '食物';
   const duration = settings().duration;
-  const story = storyFromScript(project);
-  const speech = story.speech || (name ? `${name}。` : '');
+  const beats = promptBeats(project, duration);
+  const speech = beats.map((beat) => beat.dialogue).filter(Boolean).join('');
+  const style = label('style', brief.narrative_style) || '剧情';
+  const audience = label('audience', brief.audience) || '观众';
+  const goal = brief.advertising_goal === 'brand'
+    ? '让人记住这一口，台词里不要报价格。'
+    : '让人从这件事里明白为什么现在买。';
+  const brand = product.brand_name ? `品牌名是「${product.brand_name}」。` : '没有单独提供品牌名，就保持包装上原有的标记。';
+  const timeline = beats.map((beat) => {
+    const title = STAGE_LABEL[beat.stage] || '下一镜';
+    const spoken = beat.dialogue ? `这几秒说：「${beat.dialogue}」` : '这几秒不说话。';
+    return `${beat.start}–${beat.end}秒：${title}。${beat.visual}${beat.camera}。${spoken}`;
+  });
   const lines = [
-    `竖屏 9:16，大约 ${duration} 秒，一条完整的美食广告。`,
-    '从头到尾是同一个场景、同一个人、同一段话。上一句说完就接着说下一句，事情也接着做。不要中途重新开场，不要把同一句话再说一遍。',
-    '口播只念下面这一段，按顺序一次说完。不要加别的句子，也不要改成另一段剧情。',
-    speech,
-    '上面这一段是唯一的台词。后面的话都是拍摄要求，不要念出来，也不要打成字幕。',
-    ...pictureNotes(story),
-    '画面干净：真实食物，自然光或一盏柔光，颜色克制。',
-    '不要额外加花字、贴纸、表情包、卡通、塑料感、过饱和、霓虹、水印和界面。',
-    '参考图只约束食物外观，不要带进参考图里的背景和文字。',
-    '结尾的最后一秒画面慢慢变淡，直到完全淡出，不要突然切断。',
-    name ? `食物是${name}。` : '',
-    '口播和字幕都不要出现这些制作备注：购买引导、商品特写、品牌标识、卖点是。它们不是剧情。',
-  ].filter(Boolean);
-  const full = lines.join('\n');
-  return { text: full.slice(0, PROMPT_LIMIT), truncated: [...full].length > PROMPT_LIMIT };
+    '【视频生成目标】',
+    `生成一条 ${duration} 秒、9:16 竖屏的写实美食剧情广告。叙事方式是${style}，受众是${audience}。${goal}用生活情境把${name}引出来，不要全程面对镜头做商品介绍。`,
+    '【商品一致性】',
+    '若带了商品参考图，它们是同一个商品的不同视角。保持商品的形状、颜色、尺寸比例、包装材质、品牌标记和包装设计一致。不要复制参考图的背景、辅助标注和水印。不要改变商品包装，不要凭空添加新的品牌文字。不同镜头里必须是同一个商品。',
+    brand,
+    '【人物与场景】',
+    `${audience}和${name}处在一个匹配的日常场景里。保持人物身份、服装、商品外观和场景空间关系一致。可以按分镜切换景别、机位和场景。所有镜头属于同一个连续故事。`,
+    '【剧情时间轴】',
+    ...timeline,
+    '【口播与声音】',
+    '只说下面这些台词，按时间轴里标出的那几秒说，每句只说一次。没有台词的时间段不要另编句子。',
+    speech || `${name}。`,
+    '语气像这个受众平时说话。开口时口型与台词同步。保留轻微环境音，环境音不得盖过口播。',
+    '【拍摄要求】',
+    '动作要具体，镜头之间连续。真实商业广告摄影，光线柔和，食物和包装清楚。商品近景必须发生在时间轴写出的那一段，不要突然跳成另一条广告。',
+    '【禁止事项】',
+    '不要把同一句台词再说一遍，不要中途重新开始剧情，不要凭空增加时间轴里没有的人物，不要改变商品包装，不要生成无关字幕、花字、水印、贴纸或界面。不要朗读拍摄说明。结尾停在清楚的商品画面上，包装保持可见，不要提前淡出，也不要突然黑屏。',
+  ];
+  return clipPrompt(lines);
 }
 
 function imageDataUrl(filePath, mimeType) {

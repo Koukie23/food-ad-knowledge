@@ -98,6 +98,9 @@ router.post('/:projectId/video', asyncRoute(async (req, res) => {
 router.get('/:projectId/video/file', asyncRoute(async (req, res) => {
   const file = await projects.readVideo(req.params.projectId, req.query.job);
   if (!file) throw httpError(404, { error: 'not_found' });
+  if (req.query.download === '1') {
+    res.setHeader('Content-Disposition', 'attachment; filename="video.mp4"');
+  }
   res.type('video/mp4').sendFile(file);
 }));
 

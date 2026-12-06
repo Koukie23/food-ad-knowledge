@@ -1,3 +1,5 @@
+const { spokenLength, speechBudget, videoDuration, storyBeats } = require('./storyboard');
+
 const ELEMENT_LABELS = {
   product_closeup: '商品特写',
   cta: '购买引导',
@@ -42,10 +44,31 @@ function runHarness(project) {
   }
 
   const scriptBody = textOf(project.script && project.script.body);
+  const beats = storyBeats(project.script && project.script.timeline);
+  const dialogue = beats.length
+    ? beats.map((beat) => beat.dialogue || '').join('')
+    : scriptBody;
+  if (project.script && project.script.status === 'confirmed' && dialogue) {
+    const duration = videoDuration();
+    const budget = speechBudget(duration);
+    const length = spokenLength(dialogue);
+    if (length > budget.max) {
+      issues.push(issue('error', 'speech_too_long', `口播有 ${length} 个字，${duration} 秒建议不超过 ${budget.max} 个字。请重新生成。`));
+    }
+  }
   if (project.script && project.script.status === 'confirmed' && brief && Array.isArray(brief.required_elements)) {
+    const picture = beats.map((beat) => `${beat.visual || ''} ${beat.camera || ''}`).join('\n');
     for (const code of brief.required_elements) {
-      const label = ELEMENT_LABELS[code] || code;
-      if (!scriptBody.includes(label)) {
+      if (beats.length) {
+        const covered = (code === 'product_closeup' && /近景|特写/.test(picture))
+          || (code === 'cta' && beats.some((beat) => beat.stage === 'cta' || /镜头前/.test(beat.visual || '')))
+          || (code === 'brand_logo' && (/包装/.test(picture) || (product && product.brand_name && picture.includes(product.brand_name))));
+        if (!covered) {
+          const label = ELEMENT_LABELS[code] || code;
+          issues.push(issue('warning', 'element_not_mentioned', `分镜里还没有「${label}」。`));
+        }
+      } else if (!scriptBody.includes(ELEMENT_LABELS[code] || code)) {
+        const label = ELEMENT_LABELS[code] || code;
         issues.push(issue('warning', 'element_not_mentioned', `脚本里还没写到「${label}」。`));
       }
     }
@@ -53,8 +76,8 @@ function runHarness(project) {
 
   if (project.script && project.script.status === 'confirmed' && product && Array.isArray(product.selling_points)) {
     for (const point of product.selling_points) {
-      if (point && !scriptBody.includes(point)) {
-        issues.push(issue('warning', 'selling_point_not_mentioned', `脚本里还没写到卖点「${point}」。`));
+      if (point && !dialogue.includes(point) && !scriptBody.includes(point)) {
+        issues.push(issue('warning', 'selling_point_not_mentioned', `台词里还没写到卖点「${point}」。`));
       }
     }
   }
@@ -62,7 +85,8 @@ function runHarness(project) {
   const styleCodes = project.template
     ? (project.template.applicability.style || []).map((item) => item.code)
     : [];
-  if (styleCodes.includes('ingredient_proof') && CLAIM_PATTERN.test(scriptBody)) {
+  const pictureText = beats.map((beat) => beat.visual || '').join('\n');
+  if (styleCodes.includes('ingredient_proof') && CLAIM_PATTERN.test(`${scriptBody}\n${pictureText}`)) {
     issues.push(issue('error', 'fabricated_claim', '成分背书模板不能写疗效、医学认证或医生背书。'));
   }
 

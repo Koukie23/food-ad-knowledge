@@ -1,3 +1,5 @@
+const { makeBoard, speechBudget, videoDuration, spokenLength, fitSpeech } = require('./storyboard');
+
 const LABELS = {
   goal: { performance: '效果', brand: '品牌' },
   presentation: { story: '剧情', brand_film: '品牌大片', influencer: '达人出镜' },
@@ -40,73 +42,69 @@ function composeCreative(project) {
   return `${who}在一条${how}里看到${name}。用${style}把「${points}」演出来，最后${aim}。`;
 }
 
-function composeScript(project, options = {}) {
+function storyContext(project, options) {
   const product = project.product;
   const brief = project.brief;
-  const name = product.name;
-  const points = product.selling_points;
-  const pointText = points.join('、');
-  const who = label('audience', brief.audience);
-  const beats = beatsOf(project);
-  const spoken = options.spoken === true;
   const hidePrice = options.hide_price === true || brief.advertising_goal === 'brand';
-  const shorter = options.shorter === true;
-  const lines = [];
+  return {
+    name: product.name,
+    brand: product.brand_name || '',
+    audience: brief.audience,
+    presentation: brief.presentation,
+    points: product.selling_points,
+    price: product.price_cny,
+    hidePrice,
+    elements: Array.isArray(brief.required_elements) ? brief.required_elements : [],
+  };
+}
 
+function composeDialogue(ctx, options, budget) {
+  const point = ctx.points.slice(0, 2).join('、');
+  const close = ctx.hidePrice ? '就记这一口。' : `就记这一口，${ctx.price}块。`;
   const variant = Number.isInteger(options.variant) ? Math.abs(options.variant) % 4 : 0;
-  const hook = (beats.find((beat) => beat.stage === 'hook') || {}).purpose || '食物先出现';
-  const middle = beats.filter((beat) => beat.stage !== 'hook' && beat.stage !== 'cta');
   const openings = [
-    `${spoken ? '你看，' : ''}${name}。${who}这边，${hook}。`,
-    `先给${who}看${name}。${hook}。`,
-    `${hook}。镜头里是${name}。`,
-    `${who}还没开口，${name}已经在。${hook}。`,
+    `先被眼前这件事停住，一时没动。再拿起${ctx.name}。就因为${point}。${close}`,
+    `事情先发生，人还没开口。然后才碰到${ctx.name}。因为${point}。${close}`,
+    `先别对着镜头介绍。拿起${ctx.name}。是因为${point}。${close}`,
+    `这一下先看处境。随后${ctx.name}出现。就因为${point}。${close}`,
   ];
-  lines.push({ stage: 'hook', text: openings[variant] });
-
-  if (!shorter) {
-    const middles = [
-      (beat) => `${beat.purpose}。卖点是${pointText}。`,
-      (beat) => `这一下只讲${pointText}。${beat.purpose}。`,
-      (beat) => `${name}的${pointText}，用这个动作带出来：${beat.purpose}。`,
-      (beat) => `${beat.purpose}，别的先不说。`,
-    ];
-    middle.forEach((beat) => {
-      lines.push({ stage: beat.stage || 'development', text: middles[variant](beat) });
-    });
-  } else if (points.length) {
-    lines.push({ stage: 'development', text: `就看${pointText}。` });
+  let line = options.shorter ? `${ctx.name}，${point}。${ctx.hidePrice ? '' : `${ctx.price}块。`}` : openings[variant];
+  if (options.spoken === true) line = `你看，${line}`;
+  if (options.emphasize === true && point && spokenLength(`${line}还是${point}。`) <= budget.max) {
+    line = `${line}还是${point}。`;
   }
-
-  const elements = Array.isArray(brief.required_elements) ? brief.required_elements : [];
-  if (elements.includes('product_closeup')) lines.push({ stage: 'reveal', text: '商品特写。' });
-  if (elements.includes('brand_logo') && product.brand_name) {
-    lines.push({ stage: 'reveal', text: `品牌标识，${product.brand_name}。` });
-  } else if (elements.includes('brand_logo')) {
-    lines.push({ stage: 'reveal', text: '品牌标识停一下。' });
-  }
-
-  let close = hidePrice
-    ? `记住${name}的${pointText}。`
-    : `${name}，¥${product.price_cny}。因为${pointText}。`;
-  if (elements.includes('cta')) close = `购买引导。${close}`;
-  if (options.emphasize === true) close = `${close}再记一次：${pointText}。`;
   const note = typeof options.note === 'string' ? options.note.trim() : '';
-  if (note) close = `${close}${note}。`;
-  lines.push({ stage: 'cta', text: close });
+  if (note) {
+    const extra = /[。！？]$/.test(note) ? note : `${note}。`;
+    if (spokenLength(line + extra) <= budget.max) line += extra;
+  }
+  const missing = ctx.points.find((item) => item && !line.includes(item));
+  if (missing && spokenLength(`${line}因为${missing}。`) <= budget.max) line += `因为${missing}。`;
+  return fitSpeech(line, options.shorter ? budget.min : budget.max);
+}
 
-  const body = lines.map((line) => line.text).join('\n');
-  if (styleCodes(project).includes('ingredient_proof') && CLAIM_PATTERN.test(body)) {
+function composeScript(project, options = {}) {
+  const ctx = storyContext(project, options);
+  const duration = videoDuration();
+  const budget = speechBudget(duration);
+  const dialogue = composeDialogue(ctx, options, budget);
+  const variant = Number.isInteger(options.variant) ? Math.abs(options.variant) % 4 : 0;
+  const board = makeBoard({
+    templateBeats: beatsOf(project),
+    ctx,
+    dialogue,
+    duration,
+    variant,
+    writer: 'local',
+  });
+  const picture = board.timeline.map((item) => `${item.visual || ''}${item.dialogue || ''}`).join('\n');
+  if (styleCodes(project).includes('ingredient_proof') && CLAIM_PATTERN.test(picture)) {
     const error = new Error('claim');
     error.status = 400;
     error.body = { error: 'fabricated_claim', message: '成分背书不能写疗效、医学认证或医生背书。' };
     throw error;
   }
-  return {
-    body,
-    timeline: lines.map((line) => ({ stage: line.stage, text: line.text }))
-      .concat([{ stage: 'variant', text: String(variant) }]),
-  };
+  return { body: board.body, timeline: board.timeline };
 }
 
 module.exports = { composeCreative, composeScript, CLAIM_PATTERN };

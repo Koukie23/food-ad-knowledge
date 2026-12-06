@@ -430,7 +430,17 @@ async function saveDraft(projectId, kind, body) {
       if (!item || typeof item.stage !== 'string' || typeof item.text !== 'string') {
         throw httpError(400, { error: 'invalid_field', field: `timeline.${index}` });
       }
-      return { stage: item.stage.slice(0, 40), text: item.text.slice(0, 300) };
+      const beat = {
+        stage: item.stage.slice(0, 40),
+        text: item.text.slice(0, 300),
+      };
+      ['dialogue', 'visual'].forEach((key) => {
+        if (typeof item[key] === 'string') beat[key] = item[key].trim().slice(0, 300);
+      });
+      if (typeof item.camera === 'string') beat.camera = item.camera.trim().slice(0, 160);
+      if (Number.isInteger(item.start)) beat.start = item.start;
+      if (Number.isInteger(item.end)) beat.end = item.end;
+      return beat;
     });
   }
   await withTx(async (client) => {
@@ -613,7 +623,7 @@ async function refreshVideo(projectId) {
       await minimax.downloadVideo(detail.remote_url, videoFilePath(projectId, job.job_id));
       detail.stored = true;
       delete detail.remote_url;
-      detail.message = '整条视频已保存在本机。';
+      detail.message = '成片已生成。请下载到自己的电脑，服务器重启后这里的文件会消失。';
       await updateJob(job.job_id, 'succeeded', detail);
     }
   } catch (error) {
